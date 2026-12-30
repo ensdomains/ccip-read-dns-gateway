@@ -85,5 +85,44 @@ describe('ccip-read-dns-gateway', () => {
           compareSignedSets(responsedata[5], RESPONSES['example.com']['A']);
         });
     });
+
+    describe('TXT answers', () => {
+      const EMPTY = [['0x', '0x']];
+      const FAILED = [['0x', '0x' + Buffer.from('DNSSEC proof failed').toString('hex')]];
+      const cname = { type: 'CNAME', name: 'example.com', data: 'example.org' };
+      const cases: any[][] = [
+        ['no record, validated', 'TXT', { rcode: 'NOERROR', flag_ad: true }, EMPTY],
+        ['no name, validated', 'TXT', { rcode: 'NXDOMAIN', flag_ad: true }, EMPTY],
+        ['no record, not validated', 'TXT', { rcode: 'NOERROR', flag_ad: false }, FAILED],
+        ['server failure', 'TXT', { rcode: 'SERVFAIL', flag_ad: false }, FAILED],
+        ['truncated', 'TXT', { rcode: 'NOERROR', flag_ad: true, flag_tc: true }, FAILED],
+        ['alias', 'TXT', { rcode: 'NOERROR', flag_ad: true, answers: [cname] }, FAILED],
+        ['other types do not change', 'A', { rcode: 'NOERROR', flag_ad: false }, EMPTY],
+      ];
+      for (const [title, qtype, reply, expected] of cases) {
+        it(title, async () => {
+          const iface = new ethers.utils.Interface(abi);
+          const calldata = iface.encodeFunctionData('resolve', [
+            (packet as any).name.encode('example.com'),
+            qTypes.toType(qtype),
+          ]);
+          const sendQuery = async (q: packet.Packet) =>
+            ({
+              answers: [],
+              authorities: [],
+              additionals: [],
+              ...reply,
+              id: q.id,
+              questions: q.questions,
+            } as any);
+          const response = await supertest(makeApp(sendQuery, '/', Server))
+            .get(`/${TEST_ADDRESS}/${calldata}.json`)
+            .send()
+            .expect(200);
+          const [sets] = iface.decodeFunctionResult('resolve', response.body.data);
+          expect(sets.map((x: any) => [x.rrset, x.sig])).to.deep.equal(expected);
+        });
+      }
+    });
   });
 });
